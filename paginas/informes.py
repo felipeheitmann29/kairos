@@ -4,8 +4,10 @@ import streamlit as st
 
 from comun import config, motor
 from costeo import clp
-from informes import informe_pdf, kpis, rango_periodo, recomendaciones, resumen_productos
-from servicios import lista_productos, lotes_por_vencer, stock_por_producto, ventas_detalle
+from informes import (exportar_excel, informe_pdf, kpis, mes_a_mes, rango_periodo, recomendaciones,
+                      resumen_productos)
+from servicios import (df, lista_productos, lotes_por_vencer, resumen_clientes, stock_por_producto,
+                       ventas_detalle)
 
 
 def mostrar():
@@ -36,7 +38,7 @@ def mostrar():
         avance = min(k["venta_neta"] / k["equilibrio_venta_neta"], 1.0)
         st.progress(avance, text=f"Punto de equilibrio: {clp(k['equilibrio_venta_neta'])} de venta neta · llevas {avance*100:.0f}%")
 
-    t1, t2, t3, t4 = st.tabs(["Productos", "Canales", "Recomendaciones", "Por vencer"])
+    t1, t2, t3, t4, t5 = st.tabs(["Productos", "Canales", "Mes a mes", "Recomendaciones", "Por vencer"])
     with t1:
         con_venta = r[r["unidades"] > 0]
         if not con_venta.empty:
@@ -71,8 +73,10 @@ def mostrar():
             diario = v.set_index("fecha").resample("D")["venta_neta"].sum()
             st.caption("Venta neta diaria")
             st.line_chart(diario, color="#7A3E55")
-    rec = recomendaciones(r, pv, cfg["margen_objetivo_pct"])
     with t3:
+        _mes_a_mes(m, cfg)
+    rec = recomendaciones(r, pv, cfg["margen_objetivo_pct"])
+    with t4:
         for titulo, clave in [("Reponer", "reponer"), ("Liquidar o promocionar", "liquidar"), ("Revisar precio", "revisar_precio")]:
             st.markdown(f"**{titulo}**")
             if rec[clave]:
@@ -80,7 +84,7 @@ def mostrar():
                     st.write("• " + x)
             else:
                 st.caption("Nada por ahora.")
-    with t4:
+    with t5:
         if pv.empty:
             st.success("No hay lotes por vencer.")
         else:
@@ -91,3 +95,62 @@ def mostrar():
                       k, r, rec, canal if canal is not None else pd.DataFrame())
     st.download_button("Descargar informe PDF", pdf, f"informe_kairos_{date.today():%Y%m%d}.pdf", "application/pdf",
                        type="primary")
+    if st.button("Preparar Excel para el contador"):
+        st.session_state["excel_kairos"] = _excel(m, cfg, v, r)
+    if st.session_state.get("excel_kairos"):
+        st.download_button("Descargar Excel", st.session_state["excel_kairos"], f"kairos_{date.today():%Y%m%d}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def _excel(m, cfg, v, r):
+    from sqlalchemy import select
+    from db import lote_items, lotes, productos
+    hojas = {}
+    if not v.empty:
+        hojas["Ventas"] = v[["fecha", "pedido_id", "canal", "producto", "marca", "categoria", "cantidad", "precio_unit",
+                             "descuento_pct", "total_con_iva", "venta_neta", "costo_total_clp", "margen", "vendedor"]]
+    hojas["Productos"] = r[["sku", "nombre", "marca", "categoria", "abc", "unidades", "venta_neta", "margen", "margen_pct",
+                            "stock", "valor_stock", "dias_inventario"]]
+    q = (select(lotes.c.codigo.label("lote"), lotes.c.fecha, productos.c.sku, productos.c.nombre, lote_items.c.cantidad,
+                lote_items.c.disponible, lote_items.c.costo_unit_clp, lote_items.c.vencimiento)
+         .select_from(lote_items.join(lotes, lote_items.c.lote_id == lotes.c.id)
+                      .join(productos, lote_items.c.producto_id == productos.c.id))
+         .where(lote_items.c.disponible > 0))
+    stock = df(m, q)
+    stock["valor_stock"] = stock["disponible"] * stock["costo_unit_clp"]
+    hojas["Stock por lote"] = stock
+    c = resumen_clientes(m, cfg["iva_pct"])
+    if not c.empty:
+        hojas["Clientes"] = c[["nombre", "telefono", "instagram", "email", "comuna", "compras", "total", "ultima"]]
+    return exportar_excel(hojas)
+
+
+def _mes_a_mes(m, cfg):
+    import altair as alt
+    todas = ventas_detalle(m, iva_pct=cfg["iva_pct"])
+    if todas.empty:
+        st.caption("Sin ventas todavía.")
+        return
+    a, b = st.columns(2)
+    por = a.segmented_control("Agrupar por", ["marca", "categoria"], default="categoria",
+                              format_func=lambda x: "Marca" if x == "marca" else "Categoría") or "categoria"
+    medida = b.segmented_control("Medir", ["venta_neta", "margen"], default="venta_neta",
+                                 format_func=lambda x: "Venta neta" if x == "venta_neta" else "Margen") or "venta_neta"
+    d = mes_a_mes(todas, por, 6)
+    if d.empty:
+        st.caption("Sin ventas en los últimos 6 meses.")
+        return
+    top = d.groupby(por)[medida].sum().nlargest(6).index
+    d = d[d[por].isin(top)]
+    graf = alt.Chart(d).mark_line(point=True).encode(
+        x=alt.X("yearmonth(mes):T", title=None),
+        y=alt.Y(f"{medida}:Q", title=None, axis=alt.Axis(format="~s")),
+        color=alt.Color(f"{por}:N", title=None, legend=alt.Legend(orient="bottom", columns=2)),
+        tooltip=[alt.Tooltip("yearmonth(mes):T", title="Mes"), alt.Tooltip(f"{por}:N"),
+                 alt.Tooltip(f"{medida}:Q", format=",.0f", title="Monto")])
+    st.altair_chart(graf.properties(height=300), width="stretch")
+    tabla = d.pivot_table(index=por, columns=d["mes"].dt.strftime("%Y-%m"), values=medida, aggfunc="sum").fillna(0)
+    if tabla.shape[1] >= 2:
+        tabla["Variación último mes"] = ((tabla.iloc[:, -1] / tabla.iloc[:, -2].replace(0, float("nan")) - 1) * 100).round()
+    st.dataframe(tabla.round(0), width="stretch")
+    st.caption("Montos en CLP sin IVA. La variación compara el último mes con el anterior (el mes en curso puede ir incompleto).")

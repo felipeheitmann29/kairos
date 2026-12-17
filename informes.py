@@ -150,3 +150,75 @@ def rango_periodo(opcion: str):
     if opcion == "Últimos 90 días":
         return hoy - timedelta(days=89), hoy
     return None, None  # Todo
+
+
+# ---------- Versión 2 ----------
+
+def pedido_sugerido(ventas_df: pd.DataFrame, productos_df: pd.DataFrame, stock_df: pd.DataFrame,
+                    lead_time: float, cobertura: float, dias_historia: int = 60) -> pd.DataFrame:
+    """Cuánto pedir de cada producto para no quedarte sin stock.
+
+    Necesidad = venta diaria × (días hasta que llega el pedido + días que debe durar) − stock actual,
+    redondeado hacia arriba a cajas completas.
+    """
+    import math
+    hasta = date.today()
+    desde = hasta - timedelta(days=dias_historia - 1)
+    v = ventas_df
+    if not v.empty:
+        v = v[(v["fecha"].dt.date >= desde) & (v["fecha"].dt.date <= hasta)]
+    unidades = v.groupby("producto_id")["cantidad"].sum() if not v.empty else pd.Series(dtype=float)
+    base = productos_df[["id", "sku", "nombre", "marca", "costo_fob_usd", "unidades_caja"]].copy()
+    base["unidades_caja"] = base["unidades_caja"].fillna(1).clip(lower=1).astype(int)
+    base["vendidas"] = base["id"].map(unidades).fillna(0)
+    stock = stock_df.set_index("producto_id")["stock"] if not stock_df.empty else pd.Series(dtype=float)
+    base["stock"] = base["id"].map(stock).fillna(0)
+    base["venta_diaria"] = base["vendidas"] / dias_historia
+    base["dias_cubiertos"] = (base["stock"] / base["venta_diaria"].where(base["venta_diaria"] > 0)).round()
+    necesidad = base["venta_diaria"] * (lead_time + cobertura) - base["stock"]
+    base["sugerido"] = [
+        int(math.ceil(n / c) * c) if n > 0 else 0 for n, c in zip(necesidad, base["unidades_caja"])]
+    base["costo_fob_usd_total"] = base["sugerido"] * base["costo_fob_usd"].fillna(0)
+    base["urgente"] = base["dias_cubiertos"] < lead_time
+    return base.sort_values(["urgente", "sugerido"], ascending=[False, False])
+
+
+def mes_a_mes(ventas_df: pd.DataFrame, por: str = "marca", meses: int = 6) -> pd.DataFrame:
+    """Venta neta y margen por mes y por marca o categoría (formato largo)."""
+    if ventas_df.empty:
+        return pd.DataFrame(columns=["mes", por, "venta_neta", "margen"])
+    v = ventas_df.copy()
+    v[por] = v[por].fillna("(sin dato)")
+    v["mes"] = v["fecha"].dt.to_period("M").dt.to_timestamp()
+    inicio = (pd.Timestamp(date.today()).to_period("M") - (meses - 1)).to_timestamp()
+    v = v[v["mes"] >= inicio]
+    return v.groupby(["mes", por]).agg(venta_neta=("venta_neta", "sum"), margen=("margen", "sum")).reset_index()
+
+
+def promos_liquidacion(por_vencer: pd.DataFrame) -> pd.DataFrame:
+    """Descuento sugerido para liquidar según días al vencimiento."""
+    if por_vencer.empty:
+        return por_vencer
+    d = por_vencer.copy()
+    d["descuento_sugerido"] = d["dias"].apply(lambda x: 50 if x <= 30 else 30 if x <= 60 else 15)
+    d["idea"] = d["dias"].apply(lambda x: "2×1 o regalo con compra" if x <= 30
+                                else "Pack con un producto que rote bien" if x <= 60 else "Descuento en historias de Instagram")
+    return d
+
+
+def exportar_excel(hojas: dict) -> bytes:
+    """hojas: {nombre: DataFrame}. Devuelve un .xlsx con una hoja por tabla y columnas ajustadas."""
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        for nombre, d in hojas.items():
+            d = d.copy()
+            for c in d.columns:
+                if pd.api.types.is_datetime64_any_dtype(d[c]):
+                    d[c] = d[c].dt.date
+            d.to_excel(w, sheet_name=nombre[:31], index=False)
+            hoja = w.sheets[nombre[:31]]
+            for i, c in enumerate(d.columns, start=1):
+                largo = max([len(str(c))] + [len(str(x)) for x in d[c].head(200)])
+                hoja.column_dimensions[hoja.cell(1, i).column_letter].width = min(max(10, largo + 2), 45)
+            hoja.freeze_panes = "A2"
+    return buf.getvalue()

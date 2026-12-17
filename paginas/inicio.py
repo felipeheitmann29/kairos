@@ -51,6 +51,13 @@ def mostrar():
             for _, r in pv.iterrows():
                 st.write(f"• **{r['nombre']}**: {int(r['disponible'])} u. en {int(r['dias'])} días")
 
+    if not bajos.empty or not pv.empty:
+        import urllib.parse
+        texto = [f"Alertas {cfg['nombre_tienda']} {hoy:%d/%m}"]
+        texto += [f"- Stock bajo: {r['nombre']} ({int(r['stock'])})" for _, r in bajos.head(15).iterrows()]
+        texto += [f"- Vence en {int(r['dias'])} días: {r['nombre']} ({int(r['disponible'])} u.)" for _, r in pv.head(15).iterrows()]
+        st.link_button("Compartir alertas por WhatsApp", "https://wa.me/?text=" + urllib.parse.quote("\n".join(texto)))
+
     st.divider()
     if st.button("Cerrar sesión", type="secondary"):
         st.session_state.clear()

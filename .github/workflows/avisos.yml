@@ -1,0 +1,29 @@
+# Envía el resumen de alertas de Kairos por correo todos los días a las 08:30 de Chile (aprox.)
+name: Avisos diarios Kairos
+
+on:
+  schedule:
+    - cron: "30 11 * * *"   # 11:30 UTC ≈ 08:30 en Chile (horario de verano)
+  workflow_dispatch: {}      # permite ejecutarlo a mano desde la pestaña Actions
+
+jobs:
+  avisos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Enviar avisos
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$SMTP_USUARIO" ]; then
+            echo "Avisos no configurados todavía: agrega los secrets en GitHub para activarlos."
+            exit 0
+          fi
+          python avisos.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
+          SMTP_CLAVE: ${{ secrets.SMTP_CLAVE }}
+          AVISOS_PARA: ${{ secrets.AVISOS_PARA }}

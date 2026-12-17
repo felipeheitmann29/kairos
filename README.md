@@ -14,6 +14,22 @@ Hecha con Python, Streamlit y Supabase (PostgreSQL). Optimizada para celular.
 - Alertas de stock bajo y vencimientos.
 - Informes: margen por producto y canal, ABC, días de inventario, punto de equilibrio, recomendaciones e informe PDF.
 
+### Versión 2
+
+- Ventas con varios productos (carrito), clientes y packs; anulación de ventas con devolución de stock al lote exacto.
+- Edición y anulación de lotes.
+- Edición y eliminación de usuarios desde Ajustes.
+- Clientes con historial, recompra y acceso directo a WhatsApp.
+- Escáner de código de barras (EAN/UPC) con la cámara del celular.
+- Exportación a Excel para el contador.
+- Pedido sugerido al proveedor, redondeado a cajas.
+- Comparación mes a mes por marca o categoría.
+- Packs y promociones de liquidación.
+- Catálogo público en `/?catalogo=1` con botón de pedido por WhatsApp.
+- Avisos diarios por correo (GitHub Actions) y alertas para compartir por WhatsApp.
+
+Ver `ACTUALIZAR.md` para instalar la versión 2 sobre la versión 1.
+
 ## Uso rápido (en tu computador)
 
 ```bash
@@ -40,3 +56,6 @@ Para cargar datos ficticios: `python datos_demo.py`. Pruebas: `pytest`.
 | `db.py` | Tablas y conexión |
 | `crear_usuarios.py` | Crea usuarios iniciales desde `usuarios.csv` |
 | `datos_demo.py` | Datos de prueba |
+| `codigos.py` | Lectura de códigos de barras |
+| `avisos.py` | Resumen diario de alertas por correo |
+| `.github/workflows/avisos.yml` | Programa el envío diario de avisos |

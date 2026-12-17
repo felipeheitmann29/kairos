@@ -49,6 +49,7 @@ productos = Table(
     Column("precio_venta", Float, default=0),  # CLP con IVA
     Column("stock_minimo", Integer, default=10),
     Column("codigo_barras", String(40)),
+    Column("unidades_caja", Integer, default=1),
     Column("foto", LargeBinary),
     Column("activo", Boolean, default=True),
     Column("creado", DateTime, default=datetime.now),
@@ -69,6 +70,7 @@ lotes = Table(
     Column("iva_pct", Float, default=19),
     Column("iva_clp", Float, default=0),  # crédito fiscal, informativo
     Column("notas", Text),
+    Column("anulado", Boolean, default=False),
 )
 
 lote_items = Table(
@@ -95,6 +97,62 @@ ventas = Table(
     Column("descuento_pct", Float, default=0),
     Column("costo_total_clp", Float, default=0),
     Column("notas", Text),
+    Column("pedido_id", Integer),
+    Column("cliente_id", Integer),
+    Column("pack_id", Integer),
+    Column("anulada", Boolean, default=False),
+)
+
+clientes = Table(
+    "clientes", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("nombre", String(120), nullable=False),
+    Column("telefono", String(40)),
+    Column("instagram", String(80)),
+    Column("email", String(120)),
+    Column("comuna", String(80)),
+    Column("notas", Text),
+    Column("creado", DateTime, default=datetime.now),
+)
+
+pedidos = Table(
+    "pedidos", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("fecha", Date, nullable=False),
+    Column("canal", String(30), nullable=False),
+    Column("cliente_id", Integer, ForeignKey("clientes.id")),
+    Column("usuario_id", Integer, ForeignKey("usuarios.id")),
+    Column("total_con_iva", Float, default=0),
+    Column("notas", Text),
+    Column("anulado", Boolean, default=False),
+    Column("anulado_por", Integer),
+    Column("motivo_anulacion", Text),
+    Column("creado", DateTime, default=datetime.now),
+)
+
+venta_lotes = Table(
+    "venta_lotes", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("venta_id", Integer, ForeignKey("ventas.id"), nullable=False),
+    Column("lote_item_id", Integer, ForeignKey("lote_items.id"), nullable=False),
+    Column("cantidad", Integer, nullable=False),
+)
+
+packs = Table(
+    "packs", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("nombre", String(120), nullable=False),
+    Column("descripcion", Text),
+    Column("precio_venta", Float, nullable=False),  # CLP con IVA
+    Column("activo", Boolean, default=True),
+)
+
+pack_items = Table(
+    "pack_items", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("pack_id", Integer, ForeignKey("packs.id"), nullable=False),
+    Column("producto_id", Integer, ForeignKey("productos.id"), nullable=False),
+    Column("cantidad", Integer, nullable=False),
 )
 
 config = Table(
@@ -108,7 +166,24 @@ CONFIG_DEFECTO = {
     "margen_objetivo_pct": "55",
     "gastos_fijos_mes": "1500000",
     "dias_alerta_vencimiento": "90",
+    "lead_time_dias": "45",        # días desde que pides hasta que llega
+    "cobertura_dias": "60",        # días de venta que quieres cubrir con cada pedido
+    "catalogo_publico": "0",       # 1 = catálogo visible en ?catalogo=1
 }
+CONFIG_TEXTO = {
+    "nombre_tienda": "Kairos",
+    "whatsapp_numero": "",         # ej. 56912345678, para el catálogo
+}
+
+# Columnas agregadas en la versión 2: se crean solas en bases existentes
+COLUMNAS_V2 = [
+    ("productos", "unidades_caja", "INTEGER", "1"),
+    ("lotes", "anulado", "BOOLEAN", "FALSE"),
+    ("ventas", "pedido_id", "INTEGER", None),
+    ("ventas", "cliente_id", "INTEGER", None),
+    ("ventas", "pack_id", "INTEGER", None),
+    ("ventas", "anulada", "BOOLEAN", "FALSE"),
+]
 
 CATEGORIAS = ["Limpiador", "Tónico", "Esencia", "Sérum", "Crema", "Protector solar",
               "Mascarilla", "Contorno de ojos", "Exfoliante", "Otro"]
@@ -142,6 +217,7 @@ def crear_motor(url: str | None = None):
         kwargs.update(pool_size=3, max_overflow=2, pool_recycle=300)
     motor = create_engine(url, **kwargs)
     metadata.create_all(motor)
+    migrar(motor)
     if motor.dialect.name == "postgresql":
         # Supabase publica el esquema "public" por su API REST. Activar RLS sin políticas
         # bloquea ese acceso; la app se conecta como dueña de las tablas y no se ve afectada.
@@ -150,19 +226,45 @@ def crear_motor(url: str | None = None):
                 cx.exec_driver_sql(f'ALTER TABLE public."{tabla.name}" ENABLE ROW LEVEL SECURITY')
     with motor.begin() as cx:
         existentes = {r.clave for r in cx.execute(select(config.c.clave))}
-        for k, v in CONFIG_DEFECTO.items():
+        for k, v in (CONFIG_DEFECTO | CONFIG_TEXTO).items():
             if k not in existentes:
                 cx.execute(insert(config).values(clave=k, valor=v))
     return motor
 
 
+def migrar(motor):
+    """Agrega columnas nuevas a tablas creadas por versiones anteriores, sin tocar los datos."""
+    from sqlalchemy import inspect
+    insp = inspect(motor)
+    with motor.begin() as cx:
+        for tabla, columna, tipo, defecto in COLUMNAS_V2:
+            if columna in {c["name"] for c in insp.get_columns(tabla)}:
+                continue
+            sql = f'ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}'
+            if defecto is not None:
+                sql += f" DEFAULT {defecto}"
+            cx.exec_driver_sql(sql)
+
+
 def leer_config(motor) -> dict:
     with motor.connect() as cx:
         datos = {r.clave: r.valor for r in cx.execute(select(config))}
-    return {k: float(datos.get(k, v)) for k, v in CONFIG_DEFECTO.items()}
+    res = {}
+    for k, v in CONFIG_DEFECTO.items():
+        try:
+            res[k] = float(datos.get(k, v))
+        except (TypeError, ValueError):
+            res[k] = float(v)
+    for k, v in CONFIG_TEXTO.items():
+        res[k] = datos.get(k) if datos.get(k) is not None else v
+    return res
 
 
 def guardar_config(motor, valores: dict):
     with motor.begin() as cx:
+        existentes = {r.clave for r in cx.execute(select(config.c.clave))}
         for k, v in valores.items():
-            cx.execute(update(config).where(config.c.clave == k).values(valor=str(v)))
+            if k in existentes:
+                cx.execute(update(config).where(config.c.clave == k).values(valor=str(v)))
+            else:
+                cx.execute(insert(config).values(clave=k, valor=str(v)))

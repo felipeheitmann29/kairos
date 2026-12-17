@@ -22,6 +22,14 @@ st.markdown("""
 
 m = motor()
 
+# 0) Catálogo público: no requiere iniciar sesión (solo si está activado en Ajustes)
+if "catalogo" in st.query_params:
+    from comun import config as _config
+    if _config()["catalogo_publico"] >= 1:
+        from paginas import catalogo
+        catalogo.mostrar_publico()
+        st.stop()
+
 
 def logo(sub="Gestión de productos y ventas"):
     st.markdown("<div class='kairos-logo'>Kairos</div>", unsafe_allow_html=True)
@@ -80,13 +88,14 @@ if usuario().get("debe_cambiar"):
     st.stop()
 
 # 4) Navegación según el rol
-from paginas import inicio, informes, lotes, productos, usuarios, ventas  # noqa: E402
+from paginas import clientes, inicio, informes, lotes, productos, usuarios, ventas  # noqa: E402
 
 rol = usuario()["rol"]
 paginas = [
     st.Page(inicio.mostrar, title="Inicio", icon=":material/home:", url_path="inicio", default=True),
     st.Page(ventas.mostrar, title="Ventas", icon=":material/point_of_sale:", url_path="ventas"),
     st.Page(productos.mostrar, title="Productos", icon=":material/inventory_2:", url_path="productos"),
+    st.Page(clientes.mostrar, title="Clientes", icon=":material/group:", url_path="clientes"),
 ]
 if rol in ("admin", "socio"):
     paginas += [
